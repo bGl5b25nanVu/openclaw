@@ -669,7 +669,77 @@ final class GatewayConnectionController {
     }
 
     private func shouldRequireTLS(host: String) -> Bool {
-        !Self.isLoopbackHost(host)
+        // User override via Settings. Default: require TLS (except trusted local LAN targets).
+        let pref = UserDefaults.standard.object(forKey: "gateway.tls.require") as? Bool
+        let requireTLS = pref ?? true
+
+        // Always force TLS for tailnet domains.
+        if self.shouldForceTLS(host: host) { return true }
+
+        if !requireTLS {
+            return false
+        }
+
+        // Best practice: require TLS by default, but allow plaintext ws:// for trusted local LAN targets.
+        // This avoids hard-failing when the gateway is intentionally running without TLS on RFC1918.
+        return !(Self.isLoopbackHost(host) || Self.isPrivateLANHost(host) || Self.isLocalHostname(host))
+    }
+
+    private static func isLocalHostname(_ rawHost: String) -> Bool {
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !host.isEmpty else { return false }
+        return host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".local.")
+    }
+
+    private static func isPrivateLANHost(_ rawHost: String) -> Bool {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !host.isEmpty else { return false }
+
+        // strip IPv6 brackets
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host.removeFirst()
+            host.removeLast()
+        }
+        // strip trailing dot
+        if host.hasSuffix(".") { host.removeLast() }
+        // strip IPv6 zone index
+        if let zoneIndex = host.firstIndex(of: "%") {
+            host = String(host[..<zoneIndex])
+        }
+
+        // IPv4 private ranges
+        var v4 = in_addr()
+        if host.withCString({ inet_pton(AF_INET, $0, &v4) == 1 }) {
+            let value = UInt32(bigEndian: v4.s_addr)
+            let a = UInt8((value >> 24) & 0xFF)
+            let b = UInt8((value >> 16) & 0xFF)
+
+            // 10.0.0.0/8
+            if a == 10 { return true }
+            // 172.16.0.0/12
+            if a == 172, (16...31).contains(b) { return true }
+            // 192.168.0.0/16
+            if a == 192, b == 168 { return true }
+            // 169.254.0.0/16 (link-local)
+            if a == 169, b == 254 { return true }
+
+            return false
+        }
+
+        // IPv6: allow unique-local (fc00::/7) and link-local (fe80::/10)
+        var v6 = in6_addr()
+        if host.withCString({ inet_pton(AF_INET6, $0, &v6) == 1 }) {
+            return withUnsafeBytes(of: &v6) { rawBytes in
+                let bytes = rawBytes.bindMemory(to: UInt8.self)
+                // fc00::/7
+                if (bytes[0] & 0xFE) == 0xFC { return true }
+                // fe80::/10
+                if bytes[0] == 0xFE, (bytes[1] & 0xC0) == 0x80 { return true }
+                return false
+            }
+        }
+
+        return false
     }
 
     private func shouldForceTLS(host: String) -> Bool {

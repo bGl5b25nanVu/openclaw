@@ -37,6 +37,7 @@ struct SettingsTab: View {
     @AppStorage("gateway.manual.host") private var manualGatewayHost: String = ""
     @AppStorage("gateway.manual.port") private var manualGatewayPort: Int = 18789
     @AppStorage("gateway.manual.tls") private var manualGatewayTLS: Bool = true
+    @AppStorage("gateway.tls.require") private var gatewayRequireTLS: Bool = true
     @AppStorage("gateway.discovery.debugLogs") private var discoveryDebugLogsEnabled: Bool = false
     @AppStorage("canvas.debugStatusEnabled") private var canvasDebugStatusEnabled: Bool = false
 
@@ -179,6 +180,12 @@ struct SettingsTab: View {
                                 .keyboardType(.numberPad)
 
                             Toggle("Use TLS", isOn: self.$manualGatewayTLS)
+
+                            Toggle("Require TLS by default", isOn: self.$gatewayRequireTLS)
+
+                            Text("When enabled, OpenClaw prefers/forces wss:// for non-local gateways. Disable to allow ws:// on trusted LAN. (Tailnet .ts.net always forces TLS.)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
 
                             Button {
                                 Task { await self.connectManual() }
