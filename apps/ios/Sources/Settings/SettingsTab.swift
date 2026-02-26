@@ -26,6 +26,10 @@ struct SettingsTab: View {
     @AppStorage("camera.enabled") private var cameraEnabled: Bool = true
     @AppStorage("location.enabledMode") private var locationEnabledModeRaw: String = OpenClawLocationMode.off.rawValue
     @AppStorage("screen.preventSleep") private var preventSleep: Bool = true
+
+    // Voice language preferences
+    @AppStorage("voice.asr.language") private var asrLanguage: String = "auto" // e.g. auto | zh-CN | en-US
+    @AppStorage("voice.tts.language") private var ttsLanguage: String = "auto" // e.g. auto | zh-CN | en-US
     @AppStorage("gateway.preferredStableID") private var preferredGatewayStableID: String = ""
     @AppStorage("gateway.lastDiscoveredStableID") private var lastDiscoveredGatewayStableID: String = ""
     @AppStorage("gateway.autoconnect") private var gatewayAutoConnect: Bool = false
@@ -304,6 +308,54 @@ struct SettingsTab: View {
                             "Prevent Sleep",
                             isOn: self.$preventSleep,
                             help: "Keeps the screen awake while OpenClaw is open.")
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text("Speech Language")
+                                Spacer()
+                                Button {
+                                    self.activeFeatureHelp = FeatureHelp(
+                                        title: "Speech Language",
+                                        message: "Controls the language used for iOS system speech recognition (ASR). Auto follows system defaults; set zh-CN for Chinese recognition.")
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Speech Language info")
+                            }
+                            Picker("Speech Language", selection: self.$asrLanguage) {
+                                Text("Auto").tag("auto")
+                                Text("中文 (zh-CN)").tag("zh-CN")
+                                Text("English (en-US)").tag("en-US")
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text("TTS Language")
+                                Spacer()
+                                Button {
+                                    self.activeFeatureHelp = FeatureHelp(
+                                        title: "TTS Language",
+                                        message: "Controls the language used for system text-to-speech (AVSpeechSynthesizer) when ElevenLabs is not configured. Set zh-CN for Chinese voice.")
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("TTS Language info")
+                            }
+                            Picker("TTS Language", selection: self.$ttsLanguage) {
+                                Text("Auto").tag("auto")
+                                Text("中文 (zh-CN)").tag("zh-CN")
+                                Text("English (en-US)").tag("en-US")
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                        }
 
                         DisclosureGroup("Advanced") {
                             VStack(alignment: .leading, spacing: 8) {

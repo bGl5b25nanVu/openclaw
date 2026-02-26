@@ -196,7 +196,13 @@ final class VoiceWakeManager: NSObject {
             return
         }
 
-        self.speechRecognizer = SFSpeechRecognizer()
+        // Language selection (UserDefaults via Settings tab)
+        let asrLang = UserDefaults.standard.string(forKey: "voice.asr.language") ?? "auto"
+        if asrLang != "auto" {
+            self.speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: asrLang))
+        } else {
+            self.speechRecognizer = SFSpeechRecognizer()
+        }
         guard self.speechRecognizer != nil else {
             self.statusText = "Speech recognizer unavailable"
             self.isListening = false
