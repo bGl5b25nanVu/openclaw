@@ -1137,7 +1137,9 @@ final class NodeAppModel {
         if params.speak ?? true {
             let toSpeak = text
             Task { @MainActor in
-                try? await TalkSystemSpeechSynthesizer.shared.speak(text: toSpeak)
+                let pref = UserDefaults.standard.string(forKey: "voice.tts.language") ?? "auto"
+                let lang = (pref == "auto") ? nil : pref
+                try? await TalkSystemSpeechSynthesizer.shared.speak(text: toSpeak, language: lang)
             }
         }
 

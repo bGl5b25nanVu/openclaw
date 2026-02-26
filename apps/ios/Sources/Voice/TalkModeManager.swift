@@ -482,7 +482,15 @@ final class TalkModeManager: NSObject {
         #endif
 
         self.stopRecognition()
-        self.speechRecognizer = SFSpeechRecognizer()
+
+        // Language selection (UserDefaults via Settings tab)
+        let asrLang = UserDefaults.standard.string(forKey: "voice.asr.language") ?? "auto"
+        if asrLang != "auto" {
+            self.speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: asrLang))
+        } else {
+            self.speechRecognizer = SFSpeechRecognizer()
+        }
+
         guard let recognizer = self.speechRecognizer else {
             throw NSError(domain: "TalkMode", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "Speech recognizer unavailable",
@@ -1080,7 +1088,9 @@ final class TalkModeManager: NSObject {
                     }
                 }
                 self.statusText = "Speaking (System)…"
-                try await TalkSystemSpeechSynthesizer.shared.speak(text: cleaned, language: language)
+                let pref = UserDefaults.standard.string(forKey: "voice.tts.language") ?? "auto"
+                let lang = (pref == "auto") ? language : pref
+                try await TalkSystemSpeechSynthesizer.shared.speak(text: cleaned, language: lang)
             }
         } catch {
             self.logger.error(
@@ -1097,7 +1107,9 @@ final class TalkModeManager: NSObject {
                 }
                 self.statusText = "Speaking (System)…"
                 let language = ElevenLabsTTSClient.validatedLanguage(directive?.language)
-                try await TalkSystemSpeechSynthesizer.shared.speak(text: cleaned, language: language)
+                let pref = UserDefaults.standard.string(forKey: "voice.tts.language") ?? "auto"
+                let lang = (pref == "auto") ? language : pref
+                try await TalkSystemSpeechSynthesizer.shared.speak(text: cleaned, language: lang)
             } catch {
                 self.statusText = "Speak failed: \(error.localizedDescription)"
                 self.logger.error("system voice failed: \(error.localizedDescription, privacy: .public)")
