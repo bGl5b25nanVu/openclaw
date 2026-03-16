@@ -15,6 +15,7 @@ struct GatewayConnectConfig: Sendable {
     let tls: GatewayTLSParams?
     let token: String?
     let password: String?
+    let requestHeaders: [String: String]
     let nodeOptions: GatewayConnectOptions
 
     /// Stable, non-empty identifier used for gateway-scoped persistence keys.

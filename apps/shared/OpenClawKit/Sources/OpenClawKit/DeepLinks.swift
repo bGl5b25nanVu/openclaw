@@ -74,8 +74,8 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
         return URL(string: "\(scheme)://\(self.host):\(self.port)")
     }
 
-    /// Parse a hosted OpenClaw overview/chat URL and convert it into the direct WebSocket
-    /// endpoint used by native clients (`/ws`, same host, token copied into the query string).
+    /// Parse a hosted OpenClaw overview/chat URL and convert it into the hosted WebSocket
+    /// endpoint used by native clients (`/af/openclaw`, same host, token copied into the query string).
     public static func fromHostedGatewayURL(
         _ raw: String,
         tokenOverride: String? = nil,
@@ -110,10 +110,8 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
             ws.scheme = scheme == "https" ? "wss" : "ws"
             ws.host = hostname
             ws.port = parsed.port ?? (scheme == "https" ? 443 : 80)
-            ws.path = "/ws"
-            if let token, !token.isEmpty {
-                ws.queryItems = [URLQueryItem(name: "token", value: token)]
-            }
+            ws.path = "/af/openclaw"
+            ws.queryItems = nil
             guard let websocketURL = ws.url else { return nil }
             let tls = ws.scheme == "wss"
             if !tls, !Self.isLoopbackHost(hostname) {

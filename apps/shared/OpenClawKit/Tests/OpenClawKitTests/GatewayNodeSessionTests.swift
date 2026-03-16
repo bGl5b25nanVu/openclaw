@@ -153,6 +153,7 @@ private final class FakeGatewayWebSocketSession: WebSocketSessioning, @unchecked
     private let lock = NSLock()
     private var tasks: [FakeGatewayWebSocketTask] = []
     private var makeCount = 0
+    private var latestRequestHeaders: [String: String] = [:]
 
     func snapshotMakeCount() -> Int {
         self.lock.withLock { self.makeCount }
@@ -162,10 +163,18 @@ private final class FakeGatewayWebSocketSession: WebSocketSessioning, @unchecked
         self.lock.withLock { self.tasks.last }
     }
 
+    func snapshotLatestRequestHeaders() -> [String: String] {
+        self.lock.withLock { self.latestRequestHeaders }
+    }
+
     func makeWebSocketTask(url: URL) -> WebSocketTaskBox {
-        _ = url
-        return self.lock.withLock {
+        self.makeWebSocketTask(request: URLRequest(url: url))
+    }
+
+    func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
+        self.lock.withLock {
             self.makeCount += 1
+            self.latestRequestHeaders = request.allHTTPHeaderFields ?? [:]
             let task = FakeGatewayWebSocketTask()
             self.tasks.append(task)
             return WebSocketTaskBox(task: task)
@@ -228,6 +237,46 @@ struct GatewayNodeSessionTests {
 
         #expect(response.ok == true)
         #expect(response.error == nil)
+    }
+
+    @Test
+    func connectForwardsCustomWebSocketHeaders() async throws {
+        let session = FakeGatewayWebSocketSession()
+        let gateway = GatewayNodeSession()
+        let options = GatewayConnectOptions(
+            role: "operator",
+            scopes: ["operator.read"],
+            caps: [],
+            commands: [],
+            permissions: [:],
+            clientId: "openclaw-ios-test",
+            clientMode: "ui",
+            clientDisplayName: "iOS Test",
+            includeDeviceIdentity: false)
+
+        try await gateway.connect(
+            url: URL(string: "wss://example.invalid/ws")!,
+            token: nil,
+            password: nil,
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: session),
+            requestHeaders: [
+                "Cookie": "session=abc",
+                "Origin": "https://example.invalid",
+                "Referer": "https://example.invalid/af/openclaw/overview",
+            ],
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { req in
+                BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: nil, error: nil)
+            })
+
+        let headers = session.snapshotLatestRequestHeaders()
+        #expect(headers["Cookie"] == "session=abc")
+        #expect(headers["Origin"] == "https://example.invalid")
+        #expect(headers["Referer"] == "https://example.invalid/af/openclaw/overview")
+
+        await gateway.disconnect()
     }
 
     @Test

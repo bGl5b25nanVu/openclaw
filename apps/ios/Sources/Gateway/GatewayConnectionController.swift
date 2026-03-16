@@ -206,7 +206,11 @@ final class GatewayConnectionController {
             password: password)
     }
 
-    func connectManualURL(_ url: URL, stableID: String? = nil) async {
+    func connectManualURL(
+        _ url: URL,
+        stableID: String? = nil,
+        requestHeaders: [String: String] = [:]) async
+    {
         let instanceId = UserDefaults.standard.string(forKey: "node.instanceId")?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let token = GatewaySettingsStore.loadGatewayToken(instanceId: instanceId)
@@ -242,7 +246,8 @@ final class GatewayConnectionController {
             gatewayStableID: resolvedStableID,
             tls: tlsParams,
             token: token,
-            password: password)
+            password: password,
+            requestHeaders: requestHeaders)
     }
 
     func connectLastKnown() async {
@@ -272,6 +277,7 @@ final class GatewayConnectionController {
             tls: cfg.tls,
             token: cfg.token,
             password: cfg.password,
+            requestHeaders: cfg.requestHeaders,
             nodeOptions: self.makeConnectOptions(stableID: cfg.stableID))
         appModel.applyGatewayConnectConfig(refreshedConfig)
     }
@@ -537,7 +543,8 @@ final class GatewayConnectionController {
         gatewayStableID: String,
         tls: GatewayTLSParams?,
         token: String?,
-        password: String?)
+        password: String?,
+        requestHeaders: [String: String] = [:])
     {
         guard let appModel else { return }
         let connectOptions = self.makeConnectOptions(stableID: gatewayStableID)
@@ -553,6 +560,7 @@ final class GatewayConnectionController {
                 tls: tls,
                 token: token,
                 password: password,
+                requestHeaders: requestHeaders,
                 nodeOptions: connectOptions)
             appModel.applyGatewayConnectConfig(cfg)
         }

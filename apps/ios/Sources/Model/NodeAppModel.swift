@@ -1632,6 +1632,7 @@ extension NodeAppModel {
         tls: GatewayTLSParams?,
         token: String?,
         password: String?,
+        requestHeaders: [String: String] = [:],
         connectOptions: GatewayConnectOptions)
     {
         let stableID = gatewayStableID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1644,6 +1645,7 @@ extension NodeAppModel {
             tls: tls,
             token: token,
             password: password,
+            requestHeaders: requestHeaders,
             nodeOptions: connectOptions)
         self.prepareForGatewayConnect(url: url, stableID: effectiveStableID)
         self.startOperatorGatewayLoop(
@@ -1651,6 +1653,7 @@ extension NodeAppModel {
             stableID: effectiveStableID,
             token: token,
             password: password,
+            requestHeaders: requestHeaders,
             nodeOptions: connectOptions,
             sessionBox: sessionBox)
         self.startNodeGatewayLoop(
@@ -1658,6 +1661,7 @@ extension NodeAppModel {
             stableID: effectiveStableID,
             token: token,
             password: password,
+            requestHeaders: requestHeaders,
             nodeOptions: connectOptions,
             sessionBox: sessionBox)
     }
@@ -1673,6 +1677,7 @@ extension NodeAppModel {
             tls: cfg.tls,
             token: cfg.token,
             password: cfg.password,
+            requestHeaders: cfg.requestHeaders,
             connectOptions: cfg.nodeOptions)
     }
 
@@ -1750,6 +1755,7 @@ private extension NodeAppModel {
         stableID: String,
         token: String?,
         password: String?,
+        requestHeaders: [String: String],
         nodeOptions: GatewayConnectOptions,
         sessionBox: WebSocketSessionBox?)
     {
@@ -1786,6 +1792,7 @@ private extension NodeAppModel {
                         password: password,
                         connectOptions: operatorOptions,
                         sessionBox: sessionBox,
+                        requestHeaders: requestHeaders,
                         onConnected: { [weak self] in
                             guard let self else { return }
                             await MainActor.run {
@@ -1837,6 +1844,7 @@ private extension NodeAppModel {
         stableID: String,
         token: String?,
         password: String?,
+        requestHeaders: [String: String],
         nodeOptions: GatewayConnectOptions,
         sessionBox: WebSocketSessionBox?)
     {
@@ -1869,13 +1877,23 @@ private extension NodeAppModel {
 
                 do {
                     let epochMs = Int(Date().timeIntervalSince1970 * 1000)
-                    GatewayDiagnostics.log("connect attempt epochMs=\(epochMs) url=\(url.absoluteString)")
+                    let cookieHeader = requestHeaders["Cookie"] ?? requestHeaders["cookie"] ?? ""
+                    let originHeader = requestHeaders["Origin"] ?? requestHeaders["origin"] ?? ""
+                    let refererHeader = requestHeaders["Referer"] ?? requestHeaders["referer"] ?? ""
+                    let cookiePresent = !cookieHeader.isEmpty
+                    let originValue = originHeader.isEmpty ? "-" : originHeader
+                    let refererValue = refererHeader.isEmpty ? "-" : refererHeader
+                    GatewayDiagnostics.log(
+                        "connect attempt epochMs=\(epochMs) url=\(url.absoluteString) " +
+                            "headers cookie=\(cookiePresent) cookieChars=\(cookieHeader.count) " +
+                            "origin=\(originValue) referer=\(refererValue)")
                     try await self.nodeGateway.connect(
                         url: url,
                         token: token,
                         password: password,
                         connectOptions: currentOptions,
                         sessionBox: sessionBox,
+                        requestHeaders: requestHeaders,
                         onConnected: { [weak self] in
                             guard let self else { return }
                             await MainActor.run {

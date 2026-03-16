@@ -22,6 +22,7 @@ public actor GatewayNodeSession {
     private var activeToken: String?
     private var activePassword: String?
     private var activeConnectOptionsKey: String?
+    private var activeRequestHeadersKey: String?
     private var connectOptions: GatewayConnectOptions?
     private var onConnected: (@Sendable () async -> Void)?
     private var onDisconnected: (@Sendable (String) async -> Void)?
@@ -147,21 +148,35 @@ public actor GatewayNodeSession {
         ].joined(separator: "|")
     }
 
+    private func requestHeadersKey(_ headers: [String: String]) -> String {
+        headers
+            .map { key, value in
+                let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                return "\(trimmedKey.lowercased())=\(trimmedValue)"
+            }
+            .sorted()
+            .joined(separator: "|")
+    }
+
     public func connect(
         url: URL,
         token: String?,
         password: String?,
         connectOptions: GatewayConnectOptions,
         sessionBox: WebSocketSessionBox?,
+        requestHeaders: [String: String] = [:],
         onConnected: @escaping @Sendable () async -> Void,
         onDisconnected: @escaping @Sendable (String) async -> Void,
         onInvoke: @escaping @Sendable (BridgeInvokeRequest) async -> BridgeInvokeResponse
     ) async throws {
         let nextOptionsKey = self.connectOptionsKey(connectOptions)
+        let nextRequestHeadersKey = self.requestHeadersKey(requestHeaders)
         let shouldReconnect = self.activeURL != url ||
             self.activeToken != token ||
             self.activePassword != password ||
             self.activeConnectOptionsKey != nextOptionsKey ||
+            self.activeRequestHeadersKey != nextRequestHeadersKey ||
             self.channel == nil
 
         self.connectOptions = connectOptions
@@ -185,12 +200,14 @@ public actor GatewayNodeSession {
                 connectOptions: connectOptions,
                 disconnectHandler: { [weak self] reason in
                     await self?.handleChannelDisconnected(reason)
-                })
+                },
+                requestHeaders: requestHeaders)
             self.channel = channel
             self.activeURL = url
             self.activeToken = token
             self.activePassword = password
             self.activeConnectOptionsKey = nextOptionsKey
+            self.activeRequestHeadersKey = nextRequestHeadersKey
         }
 
         guard let channel = self.channel else {
@@ -215,6 +232,7 @@ public actor GatewayNodeSession {
         self.activeToken = nil
         self.activePassword = nil
         self.activeConnectOptionsKey = nil
+        self.activeRequestHeadersKey = nil
         self.hasEverConnected = false
         self.resetConnectionState()
     }

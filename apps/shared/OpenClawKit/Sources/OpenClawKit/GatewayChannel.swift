@@ -57,6 +57,16 @@ public struct WebSocketTaskBox: @unchecked Sendable {
 
 public protocol WebSocketSessioning: AnyObject {
     func makeWebSocketTask(url: URL) -> WebSocketTaskBox
+    func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox
+}
+
+public extension WebSocketSessioning {
+    func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
+        guard let url = request.url else {
+            fatalError("WebSocket request missing URL")
+        }
+        return self.makeWebSocketTask(url: url)
+    }
 }
 
 extension URLSession: WebSocketSessioning {
@@ -64,6 +74,12 @@ extension URLSession: WebSocketSessioning {
         let task = self.webSocketTask(with: url)
         // Avoid "Message too long" receive errors for large snapshots / history payloads.
         task.maximumMessageSize = 16 * 1024 * 1024 // 16 MB
+        return WebSocketTaskBox(task: task)
+    }
+
+    public func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
+        let task = self.webSocketTask(with: request)
+        task.maximumMessageSize = 16 * 1024 * 1024
         return WebSocketTaskBox(task: task)
     }
 }
@@ -168,6 +184,7 @@ public actor GatewayChannelActor {
     private let pushHandler: (@Sendable (GatewayPush) async -> Void)?
     private let connectOptions: GatewayConnectOptions?
     private let disconnectHandler: (@Sendable (String) async -> Void)?
+    private let requestHeaders: [String: String]
 
     public init(
         url: URL,
@@ -176,7 +193,8 @@ public actor GatewayChannelActor {
         session: WebSocketSessionBox? = nil,
         pushHandler: (@Sendable (GatewayPush) async -> Void)? = nil,
         connectOptions: GatewayConnectOptions? = nil,
-        disconnectHandler: (@Sendable (String) async -> Void)? = nil)
+        disconnectHandler: (@Sendable (String) async -> Void)? = nil,
+        requestHeaders: [String: String] = [:])
     {
         self.url = url
         self.token = token
@@ -185,6 +203,7 @@ public actor GatewayChannelActor {
         self.pushHandler = pushHandler
         self.connectOptions = connectOptions
         self.disconnectHandler = disconnectHandler
+        self.requestHeaders = requestHeaders
         Task { [weak self] in
             await self?.startWatchdog()
         }
@@ -258,7 +277,11 @@ public actor GatewayChannelActor {
         defer { self.isConnecting = false }
 
         self.task?.cancel(with: .goingAway, reason: nil)
-        self.task = self.session.makeWebSocketTask(url: self.url)
+        var request = URLRequest(url: self.url)
+        for (field, value) in self.requestHeaders {
+            request.setValue(value, forHTTPHeaderField: field)
+        }
+        self.task = self.session.makeWebSocketTask(request: request)
         self.task?.resume()
         do {
             try await AsyncTimeout.withTimeout(

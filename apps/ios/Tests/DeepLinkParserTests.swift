@@ -192,7 +192,7 @@ import Testing
             tls: true,
             token: "abc",
             password: nil,
-            urlString: "wss://gcnxj886r06f-app_4jqhmcy1aypwy-1859632864877715.aiforce.run/ws?token=abc"))
+            urlString: "wss://gcnxj886r06f-app_4jqhmcy1aypwy-1859632864877715.aiforce.run:443/af/openclaw"))
     }
 
     @Test func parseHostedGatewayOverviewURLAcceptsTokenOverride() {
@@ -206,6 +206,6 @@ import Testing
             tls: true,
             token: "override-token",
             password: nil,
-            urlString: "wss://example.aiforce.run/ws?token=override-token"))
+            urlString: "wss://example.aiforce.run:443/af/openclaw"))
     }
 }

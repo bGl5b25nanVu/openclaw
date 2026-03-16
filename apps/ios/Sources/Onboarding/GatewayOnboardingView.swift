@@ -204,10 +204,14 @@ private struct ManualEntryStep: View {
         .sheet(isPresented: self.$showHostedGatewayLogin) {
             HostedGatewayLoginSheet(
                 initialURLString: self.hostedGatewayLoginSeedURL,
-                onUseCurrentURL: { urlString in
-                    self.manualHost = urlString
+                targetOverviewURLString: HostedGatewayWebAuth.overviewURL(
+                    from: self.manualHost,
+                    tokenOverride: self.manualToken,
+                    passwordOverride: self.manualPassword)?.absoluteString,
+                onUseCurrentURL: { selection in
+                    self.manualHost = selection.currentURLString
                     self.showHostedGatewayLogin = false
-                    Task { await self.connectManual() }
+                    Task { await self.connectManual(requestHeaders: selection.websocketHeaders) }
                 })
         }
     }
@@ -227,7 +231,7 @@ private struct ManualEntryStep: View {
             passwordOverride: self.manualPassword)
     }
 
-    private func connectManual() async {
+    private func connectManual(requestHeaders: [String: String] = [:]) async {
         let host = self.manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else {
             self.connectStatusText = "Failed: host required"
@@ -247,26 +251,29 @@ private struct ManualEntryStep: View {
         defaults.set(self.manualPortValue() ?? 0, forKey: "gateway.manual.port")
         defaults.set(self.manualUseTLS, forKey: "gateway.manual.tls")
 
+        let hosted = self.resolvedHostedGatewayLink()
+
         if let instanceId = defaults.string(forKey: "node.instanceId")?.trimmingCharacters(in: .whitespacesAndNewlines),
            !instanceId.isEmpty
         {
-            let trimmedToken = self.manualToken.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedPassword = self.manualPassword.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedToken.isEmpty {
-                GatewaySettingsStore.saveGatewayToken(trimmedToken, instanceId: instanceId)
+            let resolvedToken = hosted?.token ?? self.manualToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedPassword = hosted?.password ?? self.manualPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !resolvedToken.isEmpty {
+                GatewaySettingsStore.saveGatewayToken(resolvedToken, instanceId: instanceId)
             }
-            GatewaySettingsStore.saveGatewayPassword(trimmedPassword, instanceId: instanceId)
+            GatewaySettingsStore.saveGatewayPassword(resolvedPassword, instanceId: instanceId)
         }
 
         self.connectingGatewayID = "manual"
         defer { self.connectingGatewayID = nil }
-        if let hosted = self.resolvedHostedGatewayLink(),
+        if let hosted,
            let websocketURL = hosted.websocketURL
         {
             GatewaySettingsStore.saveManualGatewayURL(websocketURL.absoluteString)
             await self.gatewayController.connectManualURL(
                 websocketURL,
-                stableID: "manual-url|\(websocketURL.absoluteString.lowercased())")
+                stableID: "manual-url|\(websocketURL.absoluteString.lowercased())",
+                requestHeaders: requestHeaders)
             return
         }
         GatewaySettingsStore.saveManualGatewayURL(nil)
@@ -409,25 +416,27 @@ private struct ConnectionStatusBox: View {
 
 struct HostedGatewayLoginSheet: View {
     let initialURLString: String
-    let onUseCurrentURL: (String) -> Void
+    let targetOverviewURLString: String?
+    let onUseCurrentURL: (HostedGatewayLoginSelection) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var currentURLString: String = ""
-    @State private var statusText: String = "Open Feishu login, then navigate to the hosted OpenClaw overview page."
+    @State private var selection = HostedGatewayLoginSelection(currentURLString: "", websocketHeaders: [:])
+    @State private var statusText: String = "Open Feishu login, then the sheet will jump to the hosted OpenClaw overview page."
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
                 HostedGatewayLoginWebView(
                     initialURLString: self.initialURLString,
-                    onNavigation: { urlString in
-                        self.currentURLString = urlString
-                        let lower = urlString.lowercased()
+                    targetOverviewURLString: self.targetOverviewURLString,
+                    onNavigation: { selection in
+                        self.selection = selection
+                        let lower = selection.currentURLString.lowercased()
                         if lower.contains("/af/openclaw/overview") || lower.contains("/af/openclaw/chat") {
                             self.statusText = "Hosted OpenClaw page detected. Tap Use Current Page to connect natively."
                         } else if lower.contains("feishu.cn") || lower.contains("miaoda") {
-                            self.statusText = "Feishu login/session page active. Finish login, then open the OpenClaw page."
-                        } else if !urlString.isEmpty {
-                            self.statusText = urlString
+                            self.statusText = "Feishu login/session page active. After login, OpenClaw overview will open automatically."
+                        } else if !selection.currentURLString.isEmpty {
+                            self.statusText = selection.currentURLString
                         }
                     })
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -438,15 +447,15 @@ struct HostedGatewayLoginSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 Button {
-                    let urlString = self.currentURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let urlString = self.selection.currentURLString.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !urlString.isEmpty else { return }
-                    self.onUseCurrentURL(urlString)
+                    self.onUseCurrentURL(self.selection)
                 } label: {
                     Label("Use Current Page", systemImage: "link")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(self.currentURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(self.selection.currentURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding()
             .navigationTitle("Feishu Login")
@@ -462,14 +471,16 @@ struct HostedGatewayLoginSheet: View {
 
 private struct HostedGatewayLoginWebView: UIViewRepresentable {
     let initialURLString: String
-    let onNavigation: (String) -> Void
+    let targetOverviewURLString: String?
+    let onNavigation: (HostedGatewayLoginSelection) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onNavigation: self.onNavigation)
+        Coordinator(targetOverviewURLString: self.targetOverviewURLString, onNavigation: self.onNavigation)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         if let url = URL(string: self.initialURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -490,14 +501,21 @@ private struct HostedGatewayLoginWebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-        let onNavigation: (String) -> Void
+        private let targetOverviewURLString: String?
+        private let onNavigation: (HostedGatewayLoginSelection) -> Void
+        private var overviewRedirectIssued = false
 
-        init(onNavigation: @escaping (String) -> Void) {
+        init(
+            targetOverviewURLString: String?,
+            onNavigation: @escaping (HostedGatewayLoginSelection) -> Void)
+        {
+            self.targetOverviewURLString = targetOverviewURLString
             self.onNavigation = onNavigation
         }
 
         func webView(_ webView: WKWebView, didFinish _: WKNavigation?) {
-            self.onNavigation(webView.url?.absoluteString ?? "")
+            self.handleNavigationState(for: webView.url, webView: webView)
+            self.emitSelection(from: webView, fallbackURL: webView.url)
         }
 
         func webView(
@@ -505,8 +523,36 @@ private struct HostedGatewayLoginWebView: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void)
         {
-            self.onNavigation(navigationAction.request.url?.absoluteString ?? webView.url?.absoluteString ?? "")
+            self.handleNavigationState(for: navigationAction.request.url ?? webView.url, webView: webView)
+            self.emitSelection(from: webView, fallbackURL: navigationAction.request.url ?? webView.url)
             decisionHandler(.allow)
+        }
+
+        private func emitSelection(from webView: WKWebView, fallbackURL: URL?) {
+            guard let fallbackURL else {
+                self.onNavigation(.init(currentURLString: "", websocketHeaders: [:]))
+                return
+            }
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [onNavigation] cookies in
+                let headers = HostedGatewayWebAuth.websocketHeaders(currentPageURL: fallbackURL, cookies: cookies)
+                onNavigation(.init(currentURLString: fallbackURL.absoluteString, websocketHeaders: headers))
+            }
+        }
+
+        private func handleNavigationState(for url: URL?, webView: WKWebView) {
+            guard let url else { return }
+            guard HostedGatewayWebAuth.shouldAutoRedirectToOverview(
+                currentURL: url,
+                targetOverviewURLString: self.targetOverviewURLString,
+                overviewRedirectIssued: self.overviewRedirectIssued),
+                let target = self.targetOverviewURLString,
+                let overviewURL = URL(string: target)
+            else {
+                return
+            }
+
+            self.overviewRedirectIssued = true
+            webView.load(URLRequest(url: overviewURL))
         }
     }
 }

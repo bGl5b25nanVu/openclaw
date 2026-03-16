@@ -207,10 +207,14 @@ struct OnboardingWizardView: View {
         .sheet(isPresented: self.$showHostedGatewayLogin) {
             HostedGatewayLoginSheet(
                 initialURLString: self.hostedGatewayLoginSeedURL,
-                onUseCurrentURL: { urlString in
-                    self.manualHost = urlString
+                targetOverviewURLString: HostedGatewayWebAuth.overviewURL(
+                    from: self.manualHost,
+                    tokenOverride: self.gatewayToken,
+                    passwordOverride: self.gatewayPassword)?.absoluteString,
+                onUseCurrentURL: { selection in
+                    self.manualHost = selection.currentURLString
                     self.showHostedGatewayLogin = false
-                    Task { await self.connectManual() }
+                    Task { await self.connectManual(requestHeaders: selection.websocketHeaders) }
                 })
         }
         .onAppear {
@@ -902,25 +906,37 @@ struct OnboardingWizardView: View {
         return !tailnetDns.isEmpty
     }
 
-    private func connectManual() async {
+    private func connectManual(requestHeaders: [String: String] = [:]) async {
         let host = self.manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return }
         if !self.manualGatewayLooksHosted, !(self.manualPort > 0 && self.manualPort <= 65535) {
             return
         }
+        let hosted = self.resolvedHostedGatewayLink()
+        let trimmedInstanceId = self.instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedInstanceId.isEmpty {
+            let resolvedToken = hosted?.token ?? self.gatewayToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedPassword = hosted?.password ?? self.gatewayPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !resolvedToken.isEmpty {
+                GatewaySettingsStore.saveGatewayToken(resolvedToken, instanceId: trimmedInstanceId)
+            }
+            GatewaySettingsStore.saveGatewayPassword(resolvedPassword, instanceId: trimmedInstanceId)
+        }
+
         self.connectingGatewayID = "manual"
         self.issue = .none
         self.connectMessage = self.manualGatewayLooksHosted ? "Connecting to hosted gateway…" : "Connecting to \(host)…"
         self.statusLine = self.manualGatewayLooksHosted ? "Connecting to hosted gateway…" : "Connecting to \(host):\(self.manualPort)…"
         defer { self.connectingGatewayID = nil }
 
-        if let hosted = self.resolvedHostedGatewayLink(),
+        if let hosted,
            let websocketURL = hosted.websocketURL
         {
             GatewaySettingsStore.saveManualGatewayURL(websocketURL.absoluteString)
             await self.gatewayController.connectManualURL(
                 websocketURL,
-                stableID: "manual-url|\(websocketURL.absoluteString.lowercased())")
+                stableID: "manual-url|\(websocketURL.absoluteString.lowercased())",
+                requestHeaders: requestHeaders)
             return
         }
 
