@@ -10,11 +10,13 @@ enum GatewaySettingsStore {
     private static let preferredGatewayStableIDDefaultsKey = "gateway.preferredStableID"
     private static let lastDiscoveredGatewayStableIDDefaultsKey = "gateway.lastDiscoveredStableID"
     private static let manualEnabledDefaultsKey = "gateway.manual.enabled"
+    private static let manualURLDefaultsKey = "gateway.manual.url"
     private static let manualHostDefaultsKey = "gateway.manual.host"
     private static let manualPortDefaultsKey = "gateway.manual.port"
     private static let manualTlsDefaultsKey = "gateway.manual.tls"
     private static let discoveryDebugLogsDefaultsKey = "gateway.discovery.debugLogs"
     private static let lastGatewayKindDefaultsKey = "gateway.last.kind"
+    private static let lastGatewayURLDefaultsKey = "gateway.last.url"
     private static let lastGatewayHostDefaultsKey = "gateway.last.host"
     private static let lastGatewayPortDefaultsKey = "gateway.last.port"
     private static let lastGatewayTlsDefaultsKey = "gateway.last.tls"
@@ -119,11 +121,14 @@ enum GatewaySettingsStore {
 
     enum LastGatewayConnection: Equatable {
         case manual(host: String, port: Int, useTLS: Bool, stableID: String)
+        case manualURL(urlString: String, stableID: String)
         case discovered(stableID: String, useTLS: Bool)
 
         var stableID: String {
             switch self {
             case let .manual(_, _, _, stableID):
+                return stableID
+            case let .manualURL(_, stableID):
                 return stableID
             case let .discovered(stableID, _):
                 return stableID
@@ -134,6 +139,9 @@ enum GatewaySettingsStore {
             switch self {
             case let .manual(_, _, useTLS, _):
                 return useTLS
+            case let .manualURL(urlString, _):
+                let scheme = URL(string: urlString)?.scheme?.lowercased()
+                return scheme == "wss" || scheme == "https"
             case let .discovered(_, useTLS):
                 return useTLS
             }
@@ -167,18 +175,49 @@ enum GatewaySettingsStore {
         _ = KeychainStore.saveString(trimmed, service: self.talkService, account: account)
     }
 
+    static func saveManualGatewayURL(_ urlString: String?) {
+        let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let defaults = UserDefaults.standard
+        if trimmed.isEmpty {
+            defaults.removeObject(forKey: self.manualURLDefaultsKey)
+        } else {
+            defaults.set(trimmed, forKey: self.manualURLDefaultsKey)
+        }
+    }
+
+    static func loadManualGatewayURL() -> String? {
+        let value = UserDefaults.standard.string(forKey: self.manualURLDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? nil : value
+    }
+
     static func saveLastGatewayConnectionManual(host: String, port: Int, useTLS: Bool, stableID: String) {
         let defaults = UserDefaults.standard
         defaults.set(LastGatewayKind.manual.rawValue, forKey: self.lastGatewayKindDefaultsKey)
+        defaults.removeObject(forKey: self.lastGatewayURLDefaultsKey)
         defaults.set(host, forKey: self.lastGatewayHostDefaultsKey)
         defaults.set(port, forKey: self.lastGatewayPortDefaultsKey)
         defaults.set(useTLS, forKey: self.lastGatewayTlsDefaultsKey)
         defaults.set(stableID, forKey: self.lastGatewayStableIDDefaultsKey)
     }
 
+    static func saveLastGatewayConnectionManualURL(urlString: String, stableID: String) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(LastGatewayKind.manual.rawValue, forKey: self.lastGatewayKindDefaultsKey)
+        defaults.set(trimmed, forKey: self.lastGatewayURLDefaultsKey)
+        defaults.removeObject(forKey: self.lastGatewayHostDefaultsKey)
+        defaults.removeObject(forKey: self.lastGatewayPortDefaultsKey)
+        let scheme = URL(string: trimmed)?.scheme?.lowercased()
+        defaults.set(scheme == "wss" || scheme == "https", forKey: self.lastGatewayTlsDefaultsKey)
+        defaults.set(stableID, forKey: self.lastGatewayStableIDDefaultsKey)
+    }
+
     static func saveLastGatewayConnectionDiscovered(stableID: String, useTLS: Bool) {
         let defaults = UserDefaults.standard
         defaults.set(LastGatewayKind.discovered.rawValue, forKey: self.lastGatewayKindDefaultsKey)
+        defaults.removeObject(forKey: self.lastGatewayURLDefaultsKey)
         defaults.removeObject(forKey: self.lastGatewayHostDefaultsKey)
         defaults.removeObject(forKey: self.lastGatewayPortDefaultsKey)
         defaults.set(useTLS, forKey: self.lastGatewayTlsDefaultsKey)
@@ -199,6 +238,12 @@ enum GatewaySettingsStore {
             return .discovered(stableID: stableID, useTLS: useTLS)
         }
 
+        let urlString = defaults.string(forKey: self.lastGatewayURLDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !urlString.isEmpty {
+            return .manualURL(urlString: urlString, stableID: stableID)
+        }
+
         let host = defaults.string(forKey: self.lastGatewayHostDefaultsKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let port = defaults.integer(forKey: self.lastGatewayPortDefaultsKey)
@@ -210,6 +255,7 @@ enum GatewaySettingsStore {
 
     static func clearLastGatewayConnection(defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: self.lastGatewayKindDefaultsKey)
+        defaults.removeObject(forKey: self.lastGatewayURLDefaultsKey)
         defaults.removeObject(forKey: self.lastGatewayHostDefaultsKey)
         defaults.removeObject(forKey: self.lastGatewayPortDefaultsKey)
         defaults.removeObject(forKey: self.lastGatewayTlsDefaultsKey)

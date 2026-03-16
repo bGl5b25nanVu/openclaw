@@ -33,6 +33,7 @@ struct SettingsTab: View {
     @AppStorage("gateway.lastDiscoveredStableID") private var lastDiscoveredGatewayStableID: String = ""
     @AppStorage("gateway.autoconnect") private var gatewayAutoConnect: Bool = false
     @AppStorage("gateway.manual.enabled") private var manualGatewayEnabled: Bool = false
+    @AppStorage("gateway.manual.url") private var manualGatewayURL: String = ""
     @AppStorage("gateway.manual.host") private var manualGatewayHost: String = ""
     @AppStorage("gateway.manual.port") private var manualGatewayPort: Int = 18789
     @AppStorage("gateway.manual.tls") private var manualGatewayTLS: Bool = true
@@ -57,6 +58,7 @@ struct SettingsTab: View {
     @State private var selectedAgentPickerId: String = ""
 
     @State private var showResetOnboardingAlert: Bool = false
+    @State private var showHostedGatewayLogin: Bool = false
     @State private var activeFeatureHelp: FeatureHelp?
     @State private var suppressCredentialPersist: Bool = false
 
@@ -82,7 +84,7 @@ struct SettingsTab: View {
                                     .foregroundStyle(.orange)
                             }
 
-                            TextField("Paste setup code", text: self.$setupCode)
+                            TextField("Paste setup code or hosted OpenClaw URL", text: self.$setupCode)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
 
@@ -171,7 +173,7 @@ struct SettingsTab: View {
                         DisclosureGroup("Advanced") {
                             Toggle("Use Manual Gateway", isOn: self.$manualGatewayEnabled)
 
-                            TextField("Host", text: self.$manualGatewayHost)
+                            TextField("Host or hosted gateway URL", text: self.$manualGatewayHost)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
 
@@ -179,6 +181,12 @@ struct SettingsTab: View {
                                 .keyboardType(.numberPad)
 
                             Toggle("Use TLS", isOn: self.$manualGatewayTLS)
+
+                            Button {
+                                self.showHostedGatewayLogin = true
+                            } label: {
+                                Label("Open Feishu Login", systemImage: "lock.shield")
+                            }
 
                             Toggle("Require TLS by default", isOn: self.$gatewayRequireTLS)
 
@@ -204,8 +212,7 @@ struct SettingsTab: View {
                                 .isEmpty || !self.manualPortIsValid)
 
                             Text(
-                                "Use this when mDNS/Bonjour discovery is blocked. "
-                                    + "Leave port empty for 443 on tailnet DNS (TLS) or 18789 otherwise.")
+                                "Use this when mDNS/Bonjour discovery is blocked. The Host field also accepts a hosted OpenClaw overview URL from Feishu/妙搭; OpenClaw will derive the real wss://…/ws gateway endpoint automatically.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
 
@@ -460,8 +467,21 @@ struct SettingsTab: View {
                     message: Text(help.message),
                     dismissButton: .default(Text("OK")))
             }
+            .sheet(isPresented: self.$showHostedGatewayLogin) {
+                HostedGatewayLoginSheet(
+                    initialURLString: self.hostedGatewayLoginSeedURL,
+                    onUseCurrentURL: { urlString in
+                        self.manualGatewayHost = urlString
+                        self.manualGatewayEnabled = true
+                        self.showHostedGatewayLogin = false
+                        Task { await self.connectManual() }
+                    })
+            }
             .onAppear {
                 self.lastLocationModeRaw = self.locationEnabledModeRaw
+                if !self.manualGatewayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.manualGatewayHost = self.manualGatewayURL
+                }
                 self.syncManualPortText()
                 let trimmedInstanceId = self.instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmedInstanceId.isEmpty {
@@ -559,13 +579,18 @@ struct SettingsTab: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
-                if let lastKnown = GatewaySettingsStore.loadLastGatewayConnection(),
-                   case let .manual(host, port, _, _) = lastKnown
-                {
+                if let lastKnown = GatewaySettingsStore.loadLastGatewayConnection() {
                     Button {
                         Task { await self.connectLastKnown() }
                     } label: {
-                        self.lastKnownButtonLabel(host: host, port: port)
+                        switch lastKnown {
+                        case let .manual(host, port, _, _):
+                            self.lastKnownButtonLabel(host: host, port: port)
+                        case let .manualURL(urlString, _):
+                            self.lastKnownURLButtonLabel(urlString: urlString)
+                        case .discovered:
+                            self.lastKnownURLButtonLabel(urlString: "Last discovered gateway")
+                        }
                     }
                     .disabled(self.connectingGatewayID != nil)
                     .buttonStyle(.borderedProminent)
@@ -718,6 +743,32 @@ struct SettingsTab: View {
         }
     }
 
+    @ViewBuilder
+    private func lastKnownURLButtonLabel(urlString: String) -> some View {
+        if self.connectingGatewayID == "last-known" {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                Text("Connecting…")
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: "bolt.horizontal.circle.fill")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Connect last known")
+                    Text(urlString)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
     private var manualPortBinding: Binding<String> {
         Binding(
             get: { self.manualGatewayPortText },
@@ -737,11 +788,37 @@ struct SettingsTab: View {
     }
 
     private var manualPortIsValid: Bool {
+        if self.manualGatewayLooksHosted { return true }
         if self.manualGatewayPortText.isEmpty { return true }
         return self.manualGatewayPort >= 1 && self.manualGatewayPort <= 65535
     }
 
+    private var manualGatewayLooksHosted: Bool {
+        HostedGatewayURLResolver.isHostedGatewayInput(self.manualGatewayHost)
+    }
+
+    private var hostedGatewayLoginSeedURL: String {
+        let manual = self.manualGatewayHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !manual.isEmpty {
+            return HostedGatewayURLResolver.suggestedLoginURL(from: manual)?.absoluteString ?? manual
+        }
+        return "https://www.feishu.cn"
+    }
+
+    private func resolvedHostedGatewayLink() -> GatewayConnectDeepLink? {
+        HostedGatewayURLResolver.resolve(
+            raw: self.manualGatewayHost,
+            tokenOverride: self.gatewayToken,
+            passwordOverride: self.gatewayPassword)
+    }
+
     private func syncManualPortText() {
+        if self.manualGatewayLooksHosted {
+            if !self.manualGatewayPortText.isEmpty {
+                self.manualGatewayPortText = ""
+            }
+            return
+        }
         if self.manualGatewayPort > 0 {
             let next = String(self.manualGatewayPort)
             if self.manualGatewayPortText != next {
@@ -775,7 +852,7 @@ struct SettingsTab: View {
     private func applySetupCode() -> Bool {
         let raw = self.setupCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else {
-            self.setupStatusText = "Paste a setup code to continue."
+            self.setupStatusText = "Paste a setup code or hosted OpenClaw URL to continue."
             return false
         }
 
@@ -825,8 +902,20 @@ struct SettingsTab: View {
     }
 
     private func applySetupURL(_ url: URL) {
+        let lowerPath = url.path.lowercased()
+        if lowerPath == "/ws" || lowerPath.contains("/af/openclaw/") {
+            self.manualGatewayHost = url.absoluteString
+            self.manualGatewayURL = url.absoluteString
+            self.manualGatewayPort = 0
+            self.manualGatewayPortText = ""
+            let scheme = (url.scheme ?? "").lowercased()
+            self.manualGatewayTLS = scheme == "wss" || scheme == "https"
+            return
+        }
+
         guard let host = url.host, !host.isEmpty else { return }
         self.manualGatewayHost = host
+        self.manualGatewayURL = ""
         if let port = url.port {
             self.manualGatewayPort = port
             self.manualGatewayPortText = String(port)
@@ -843,6 +932,9 @@ struct SettingsTab: View {
     }
 
     private func resolvedManualPort(host: String) -> Int? {
+        if let hosted = self.resolvedHostedGatewayLink() {
+            return hosted.port
+        }
         if self.manualGatewayPort > 0 {
             return self.manualGatewayPort <= 65535 ? self.manualGatewayPort : nil
         }
@@ -858,24 +950,34 @@ struct SettingsTab: View {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
-        if Self.isTailnetHostOrIP(trimmed) && !Self.hasTailnetIPv4() {
+        let preflightHost: String
+        let preflightPort: Int
+        if let hosted = self.resolvedHostedGatewayLink() {
+            preflightHost = hosted.host
+            preflightPort = hosted.port
+        } else {
+            preflightHost = trimmed
+            preflightPort = port
+        }
+
+        if Self.isTailnetHostOrIP(preflightHost) && !Self.hasTailnetIPv4() {
             let msg = "Tailscale is off on this iPhone. Turn it on, then try again."
             self.setupStatusText = msg
-            GatewayDiagnostics.log("preflight fail: tailnet missing host=\(trimmed)")
+            GatewayDiagnostics.log("preflight fail: tailnet missing host=\(preflightHost)")
             self.gatewayLogger.warning("\(msg, privacy: .public)")
             return false
         }
 
         self.setupStatusText = "Checking gateway reachability…"
-        let ok = await Self.probeTCP(host: trimmed, port: port, timeoutSeconds: 3)
+        let ok = await Self.probeTCP(host: preflightHost, port: preflightPort, timeoutSeconds: 3)
         if !ok {
-            let msg = "Can't reach gateway at \(trimmed):\(port). Check Tailscale or LAN."
+            let msg = "Can't reach gateway at \(preflightHost):\(preflightPort). Check Tailscale or LAN."
             self.setupStatusText = msg
-            GatewayDiagnostics.log("preflight fail: unreachable host=\(trimmed) port=\(port)")
+            GatewayDiagnostics.log("preflight fail: unreachable host=\(preflightHost) port=\(preflightPort)")
             self.gatewayLogger.warning("\(msg, privacy: .public)")
             return false
         }
-        GatewayDiagnostics.log("preflight ok host=\(trimmed) port=\(port) tls=\(useTLS)")
+        GatewayDiagnostics.log("preflight ok host=\(preflightHost) port=\(preflightPort) tls=\(useTLS)")
         return true
     }
 
@@ -904,6 +1006,20 @@ struct SettingsTab: View {
         self.manualGatewayEnabled = true
         defer { self.connectingGatewayID = nil }
 
+        if let hosted = self.resolvedHostedGatewayLink(),
+           let websocketURL = hosted.websocketURL
+        {
+            self.manualGatewayURL = websocketURL.absoluteString
+            GatewaySettingsStore.saveManualGatewayURL(websocketURL.absoluteString)
+            GatewayDiagnostics.log("connect hosted gateway url=\(websocketURL.absoluteString)")
+            await self.gatewayController.connectManualURL(
+                websocketURL,
+                stableID: "manual-url|\(websocketURL.absoluteString.lowercased())")
+            return
+        }
+
+        self.manualGatewayURL = ""
+        GatewaySettingsStore.saveManualGatewayURL(nil)
         GatewayDiagnostics.log(
             "connect manual host=\(host) port=\(self.manualGatewayPort) tls=\(self.manualGatewayTLS)")
         await self.gatewayController.connectManual(
@@ -925,7 +1041,8 @@ struct SettingsTab: View {
     private var tailnetWarningText: String? {
         let host = self.manualGatewayHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
-        guard Self.isTailnetHostOrIP(host) else { return nil }
+        let effectiveHost = self.resolvedHostedGatewayLink()?.host ?? host
+        guard Self.isTailnetHostOrIP(effectiveHost) else { return nil }
         guard !Self.hasTailnetIPv4() else { return nil }
         return "This gateway is on your tailnet. Turn on Tailscale on this iPhone, then tap Connect."
     }
@@ -1039,7 +1156,9 @@ struct SettingsTab: View {
 
         // Clear manual override so it doesn't count as an existing gateway config.
         self.manualGatewayEnabled = false
+        self.manualGatewayURL = ""
         self.manualGatewayHost = ""
+        GatewaySettingsStore.saveManualGatewayURL(nil)
 
         // Force re-present even without app restart.
         self.onboardingRequestID += 1

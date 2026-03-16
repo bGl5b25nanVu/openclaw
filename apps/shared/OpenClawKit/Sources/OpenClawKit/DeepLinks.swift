@@ -12,13 +12,22 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
     public let tls: Bool
     public let token: String?
     public let password: String?
+    public let urlString: String?
 
-    public init(host: String, port: Int, tls: Bool, token: String?, password: String?) {
+    public init(
+        host: String,
+        port: Int,
+        tls: Bool,
+        token: String?,
+        password: String?,
+        urlString: String? = nil)
+    {
         self.host = host
         self.port = port
         self.tls = tls
         self.token = token
         self.password = password
+        self.urlString = urlString?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     fileprivate static func isLoopbackHost(_ raw: String) -> Bool {
@@ -56,8 +65,91 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
     }
 
     public var websocketURL: URL? {
+        if let urlString = self.urlString,
+           let url = URL(string: urlString)
+        {
+            return url
+        }
         let scheme = self.tls ? "wss" : "ws"
         return URL(string: "\(scheme)://\(self.host):\(self.port)")
+    }
+
+    /// Parse a hosted OpenClaw overview/chat URL and convert it into the direct WebSocket
+    /// endpoint used by native clients (`/ws`, same host, token copied into the query string).
+    public static func fromHostedGatewayURL(
+        _ raw: String,
+        tokenOverride: String? = nil,
+        passwordOverride: String? = nil) -> GatewayConnectDeepLink?
+    {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let parsed = URLComponents(string: trimmed),
+              let scheme = parsed.scheme?.lowercased(),
+              let hostname = parsed.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !hostname.isEmpty
+        else {
+            return nil
+        }
+
+        let overrideToken = tokenOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let overridePassword = passwordOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = (overrideToken?.isEmpty == false)
+            ? overrideToken
+            : parsed.queryItems?.first(where: { $0.name == "token" })?.value
+        let password = (overridePassword?.isEmpty == false)
+            ? overridePassword
+            : parsed.queryItems?.first(where: { $0.name == "password" })?.value
+
+        switch scheme {
+        case "https", "http":
+            let lowerPath = parsed.path.lowercased()
+            guard lowerPath.contains("/af/openclaw/overview") || lowerPath.contains("/af/openclaw/chat") else {
+                return nil
+            }
+            var ws = URLComponents()
+            ws.scheme = scheme == "https" ? "wss" : "ws"
+            ws.host = hostname
+            ws.port = parsed.port ?? (scheme == "https" ? 443 : 80)
+            ws.path = "/ws"
+            if let token, !token.isEmpty {
+                ws.queryItems = [URLQueryItem(name: "token", value: token)]
+            }
+            guard let websocketURL = ws.url else { return nil }
+            let tls = ws.scheme == "wss"
+            if !tls, !Self.isLoopbackHost(hostname) {
+                return nil
+            }
+            return GatewayConnectDeepLink(
+                host: hostname,
+                port: ws.port ?? (tls ? 443 : 80),
+                tls: tls,
+                token: token,
+                password: password,
+                urlString: websocketURL.absoluteString)
+        case "wss", "ws":
+            let tls = scheme == "wss"
+            if !tls, !Self.isLoopbackHost(hostname) {
+                return nil
+            }
+            var websocket = parsed
+            websocket.port = parsed.port ?? (tls ? 443 : 18789)
+            var items = parsed.queryItems ?? []
+            if let token, !token.isEmpty {
+                items.removeAll { $0.name == "token" }
+                items.append(URLQueryItem(name: "token", value: token))
+            }
+            websocket.queryItems = items.isEmpty ? nil : items
+            guard let websocketURL = websocket.url else { return nil }
+            return GatewayConnectDeepLink(
+                host: hostname,
+                port: websocket.port ?? (tls ? 443 : 18789),
+                tls: tls,
+                token: token,
+                password: password,
+                urlString: websocketURL.absoluteString)
+        default:
+            return nil
+        }
     }
 
     /// Parse a device-pair setup code (base64url-encoded JSON: `{url, token?, password?}`).
@@ -78,7 +170,13 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
         let port = parsed.port ?? (tls ? 443 : 18789)
         let token = json["token"] as? String
         let password = json["password"] as? String
-        return GatewayConnectDeepLink(host: hostname, port: port, tls: tls, token: token, password: password)
+        return GatewayConnectDeepLink(
+            host: hostname,
+            port: port,
+            tls: tls,
+            token: token,
+            password: password,
+            urlString: parsed.url?.absoluteString)
     }
 
     private static func decodeBase64Url(_ input: String) -> Data? {

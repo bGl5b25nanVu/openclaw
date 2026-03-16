@@ -191,6 +191,7 @@ final class GatewayConnectionController {
             port: resolvedPort,
             useTLS: tlsParams?.required == true)
         else { return }
+        GatewaySettingsStore.saveManualGatewayURL(nil)
         GatewaySettingsStore.saveLastGatewayConnectionManual(
             host: host,
             port: resolvedPort,
@@ -205,11 +206,53 @@ final class GatewayConnectionController {
             password: password)
     }
 
+    func connectManualURL(_ url: URL, stableID: String? = nil) async {
+        let instanceId = UserDefaults.standard.string(forKey: "node.instanceId")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let token = GatewaySettingsStore.loadGatewayToken(instanceId: instanceId)
+        let password = GatewaySettingsStore.loadGatewayPassword(instanceId: instanceId)
+        let resolvedStableID = stableID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? stableID!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "manual-url|\(url.absoluteString.lowercased())"
+        let requiresTLS = (url.scheme ?? "").lowercased() == "wss"
+        let stored = GatewayTLSStore.loadFingerprint(stableID: resolvedStableID)
+
+        if requiresTLS, stored == nil {
+            guard let fp = await self.probeTLSFingerprint(url: url) else { return }
+            self.pendingTrustConnect = (url: url, stableID: resolvedStableID, isManual: true)
+            self.pendingTrustPrompt = TrustPrompt(
+                stableID: resolvedStableID,
+                gatewayName: url.host ?? url.absoluteString,
+                host: url.host ?? url.absoluteString,
+                port: url.port ?? 443,
+                fingerprintSha256: fp,
+                isManual: true)
+            self.appModel?.gatewayStatusText = "Verify gateway TLS fingerprint"
+            return
+        }
+
+        let tlsParams = stored.map { fp in
+            GatewayTLSParams(required: true, expectedFingerprint: fp, allowTOFU: false, storeKey: resolvedStableID)
+        }
+        GatewaySettingsStore.saveManualGatewayURL(url.absoluteString)
+        GatewaySettingsStore.saveLastGatewayConnectionManualURL(urlString: url.absoluteString, stableID: resolvedStableID)
+        self.didAutoConnect = true
+        self.startAutoConnect(
+            url: url,
+            gatewayStableID: resolvedStableID,
+            tls: tlsParams,
+            token: token,
+            password: password)
+    }
+
     func connectLastKnown() async {
         guard let last = GatewaySettingsStore.loadLastGatewayConnection() else { return }
         switch last {
         case let .manual(host, port, useTLS, _):
             await self.connectManual(host: host, port: port, useTLS: useTLS)
+        case let .manualURL(urlString, stableID):
+            guard let url = URL(string: urlString) else { return }
+            await self.connectManualURL(url, stableID: stableID)
         case let .discovered(stableID, _):
             guard let gateway = self.gateways.first(where: { $0.stableID == stableID }) else { return }
             await self.connectDiscoveredGateway(gateway)
@@ -248,11 +291,19 @@ final class GatewayConnectionController {
         self.clearPendingTrustPrompt()
 
         if pending.isManual {
-            GatewaySettingsStore.saveLastGatewayConnectionManual(
-                host: prompt.host,
-                port: prompt.port,
-                useTLS: true,
-                stableID: pending.stableID)
+            if self.isDefaultManualRootURL(pending.url) {
+                GatewaySettingsStore.saveManualGatewayURL(nil)
+                GatewaySettingsStore.saveLastGatewayConnectionManual(
+                    host: prompt.host,
+                    port: prompt.port,
+                    useTLS: true,
+                    stableID: pending.stableID)
+            } else {
+                GatewaySettingsStore.saveManualGatewayURL(pending.url.absoluteString)
+                GatewaySettingsStore.saveLastGatewayConnectionManualURL(
+                    urlString: pending.url.absoluteString,
+                    stableID: pending.stableID)
+            }
         } else {
             GatewaySettingsStore.saveLastGatewayConnectionDiscovered(stableID: pending.stableID, useTLS: true)
         }
@@ -321,6 +372,27 @@ final class GatewayConnectionController {
         let password = GatewaySettingsStore.loadGatewayPassword(instanceId: instanceId)
 
         if manualEnabled {
+            if let manualURLString = GatewaySettingsStore.loadManualGatewayURL(),
+               let manualURL = URL(string: manualURLString)
+            {
+                let stableID = "manual-url|\(manualURL.absoluteString.lowercased())"
+                let stored = GatewayTLSStore.loadFingerprint(stableID: stableID)
+                let tlsParams = stored.map { fp in
+                    GatewayTLSParams(required: true, expectedFingerprint: fp, allowTOFU: false, storeKey: stableID)
+                }
+                if stored == nil, (manualURL.scheme ?? "").lowercased() == "wss" {
+                    return
+                }
+                self.didAutoConnect = true
+                self.startAutoConnect(
+                    url: manualURL,
+                    gatewayStableID: stableID,
+                    tls: tlsParams,
+                    token: token,
+                    password: password)
+                return
+            }
+
             let manualHost = defaults.string(forKey: "gateway.manual.host")?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !manualHost.isEmpty else { return }
@@ -357,7 +429,8 @@ final class GatewayConnectionController {
         }
 
         if let lastKnown = GatewaySettingsStore.loadLastGatewayConnection() {
-            if case let .manual(host, port, useTLS, stableID) = lastKnown {
+            switch lastKnown {
+            case let .manual(host, port, useTLS, stableID):
                 let resolvedUseTLS = self.resolveManualUseTLS(host: host, useTLS: useTLS)
                 let stored = GatewayTLSStore.loadFingerprint(stableID: stableID)
                 let tlsParams = stored.map { fp in
@@ -380,6 +453,23 @@ final class GatewayConnectionController {
                     token: token,
                     password: password)
                 return
+            case let .manualURL(urlString, stableID):
+                guard let url = URL(string: urlString) else { return }
+                let stored = GatewayTLSStore.loadFingerprint(stableID: stableID)
+                let tlsParams = stored.map { fp in
+                    GatewayTLSParams(required: true, expectedFingerprint: fp, allowTOFU: false, storeKey: stableID)
+                }
+                guard tlsParams != nil || (url.scheme ?? "").lowercased() != "wss" else { return }
+                self.didAutoConnect = true
+                self.startAutoConnect(
+                    url: url,
+                    gatewayStableID: stableID,
+                    tls: tlsParams,
+                    token: token,
+                    password: password)
+                return
+            case .discovered:
+                break
             }
         }
 
@@ -795,6 +885,12 @@ final class GatewayConnectionController {
 
     private func manualStableID(host: String, port: Int) -> String {
         "manual|\(host.lowercased())|\(port)"
+    }
+
+    private func isDefaultManualRootURL(_ url: URL) -> Bool {
+        let path = url.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = url.query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (path.isEmpty || path == "/") && query.isEmpty
     }
 
     private func makeConnectOptions(stableID: String?) -> GatewayConnectOptions {

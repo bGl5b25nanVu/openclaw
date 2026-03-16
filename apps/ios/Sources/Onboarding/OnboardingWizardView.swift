@@ -68,6 +68,7 @@ struct OnboardingWizardView: View {
     @State private var showQRScanner: Bool = false
     @State private var scannerError: String?
     @State private var selectedPhoto: PhotosPickerItem?
+    @State private var showHostedGatewayLogin: Bool = false
     @State private var lastPairingAutoResumeAttemptAt: Date?
     private static let pairingAutoResumeTicker = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
 
@@ -203,6 +204,15 @@ struct OnboardingWizardView: View {
                 }
             }
         }
+        .sheet(isPresented: self.$showHostedGatewayLogin) {
+            HostedGatewayLoginSheet(
+                initialURLString: self.hostedGatewayLoginSeedURL,
+                onUseCurrentURL: { urlString in
+                    self.manualHost = urlString
+                    self.showHostedGatewayLogin = false
+                    Task { await self.connectManual() }
+                })
+        }
         .onAppear {
             self.initializeState()
         }
@@ -214,6 +224,13 @@ struct OnboardingWizardView: View {
             self.scheduleDiscoveryRestart()
         }
         .onChange(of: self.manualPortText) { _, newValue in
+            if self.manualGatewayLooksHosted {
+                if !newValue.isEmpty {
+                    self.manualPortText = ""
+                }
+                self.manualPort = 0
+                return
+            }
             let digits = newValue.filter(\.isNumber)
             if digits != newValue {
                 self.manualPortText = digits
@@ -226,6 +243,12 @@ struct OnboardingWizardView: View {
             self.manualPort = min(parsed, 65535)
         }
         .onChange(of: self.manualPort) { _, newValue in
+            if self.manualGatewayLooksHosted {
+                if !self.manualPortText.isEmpty {
+                    self.manualPortText = ""
+                }
+                return
+            }
             let normalized = newValue > 0 ? String(newValue) : ""
             if self.manualPortText != normalized {
                 self.manualPortText = normalized
@@ -480,12 +503,18 @@ struct OnboardingWizardView: View {
 
     private var developerConnectSection: some View {
         Section {
-            TextField("Host", text: self.$manualHost)
+            TextField("Host or hosted gateway URL", text: self.$manualHost)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             TextField("Port", text: self.$manualPortText)
                 .keyboardType(.numberPad)
             Toggle("Use TLS", isOn: self.$manualTLS)
+
+            Button {
+                self.showHostedGatewayLogin = true
+            } label: {
+                Label("Open Feishu Login", systemImage: "lock.shield")
+            }
 
             Button {
                 Task { await self.connectManual() }
@@ -619,7 +648,7 @@ struct OnboardingWizardView: View {
     @ViewBuilder
     private func manualConnectionFieldsSection(title: String) -> some View {
         Section(title) {
-            TextField("Host", text: self.$manualHost)
+            TextField("Host or hosted gateway URL", text: self.$manualHost)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             TextField("Port", text: self.$manualPortText)
@@ -628,6 +657,12 @@ struct OnboardingWizardView: View {
             TextField("Discovery Domain (optional)", text: self.$discoveryDomain)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+
+            Button {
+                self.showHostedGatewayLogin = true
+            } label: {
+                Label("Open Feishu Login", systemImage: "lock.shield")
+            }
 
             Button {
                 Task { await self.connectManual() }
@@ -733,8 +768,30 @@ struct OnboardingWizardView: View {
         self.connectMessage = nil
         self.step = target
     }
+    private var manualGatewayLooksHosted: Bool {
+        HostedGatewayURLResolver.isHostedGatewayInput(self.manualHost)
+    }
+
+    private var hostedGatewayLoginSeedURL: String {
+        let manual = self.manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !manual.isEmpty {
+            return HostedGatewayURLResolver.suggestedLoginURL(from: manual)?.absoluteString ?? manual
+        }
+        return "https://www.feishu.cn"
+    }
+
+    private func resolvedHostedGatewayLink() -> GatewayConnectDeepLink? {
+        HostedGatewayURLResolver.resolve(
+            raw: self.manualHost,
+            tokenOverride: self.gatewayToken,
+            passwordOverride: self.gatewayPassword)
+    }
+
     private var canConnectManual: Bool {
         let host = self.manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if self.manualGatewayLooksHosted {
+            return !host.isEmpty
+        }
         return !host.isEmpty && self.manualPort > 0 && self.manualPort <= 65535
     }
 
@@ -746,6 +803,10 @@ struct OnboardingWizardView: View {
                     self.manualHost = host
                     self.manualPort = port
                     self.manualTLS = useTLS
+                case let .manualURL(urlString, _):
+                    self.manualHost = urlString
+                    self.manualPort = 0
+                    self.manualTLS = (URL(string: urlString)?.scheme?.lowercased() == "wss")
                 case .discovered:
                     self.manualHost = "openclaw.local"
                     self.manualPort = 18789
@@ -757,7 +818,7 @@ struct OnboardingWizardView: View {
                 self.manualTLS = true
             }
         }
-        self.manualPortText = self.manualPort > 0 ? String(self.manualPort) : ""
+        self.manualPortText = self.manualGatewayLooksHosted ? "" : (self.manualPort > 0 ? String(self.manualPort) : "")
         if self.selectedMode == nil {
             self.selectedMode = OnboardingStateStore.lastMode()
         }
@@ -843,12 +904,27 @@ struct OnboardingWizardView: View {
 
     private func connectManual() async {
         let host = self.manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty, self.manualPort > 0, self.manualPort <= 65535 else { return }
+        guard !host.isEmpty else { return }
+        if !self.manualGatewayLooksHosted, !(self.manualPort > 0 && self.manualPort <= 65535) {
+            return
+        }
         self.connectingGatewayID = "manual"
         self.issue = .none
-        self.connectMessage = "Connecting to \(host)…"
-        self.statusLine = "Connecting to \(host):\(self.manualPort)…"
+        self.connectMessage = self.manualGatewayLooksHosted ? "Connecting to hosted gateway…" : "Connecting to \(host)…"
+        self.statusLine = self.manualGatewayLooksHosted ? "Connecting to hosted gateway…" : "Connecting to \(host):\(self.manualPort)…"
         defer { self.connectingGatewayID = nil }
+
+        if let hosted = self.resolvedHostedGatewayLink(),
+           let websocketURL = hosted.websocketURL
+        {
+            GatewaySettingsStore.saveManualGatewayURL(websocketURL.absoluteString)
+            await self.gatewayController.connectManualURL(
+                websocketURL,
+                stableID: "manual-url|\(websocketURL.absoluteString.lowercased())")
+            return
+        }
+
+        GatewaySettingsStore.saveManualGatewayURL(nil)
         await self.gatewayController.connectManual(host: host, port: self.manualPort, useTLS: self.manualTLS)
     }
 

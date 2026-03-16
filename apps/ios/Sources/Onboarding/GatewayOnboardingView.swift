@@ -1,5 +1,7 @@
 import Foundation
+import OpenClawKit
 import SwiftUI
+import WebKit
 
 struct GatewayOnboardingView: View {
     var body: some View {
@@ -116,6 +118,7 @@ private struct ManualEntryStep: View {
     @State private var manualUseTLS: Bool = true
     @State private var manualToken: String = ""
     @State private var manualPassword: String = ""
+    @State private var showHostedGatewayLogin: Bool = false
 
     @State private var connectingGatewayID: String?
     @State private var connectStatusText: String?
@@ -123,11 +126,11 @@ private struct ManualEntryStep: View {
     var body: some View {
         Form {
             Section("Setup code") {
-                Text("Use /pair in your bot to get a setup code.")
+                Text("Use /pair in your bot to get a setup code, or paste a hosted OpenClaw URL from Feishu/妙搭.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
-                TextField("Paste setup code", text: self.$setupCode)
+                TextField("Paste setup code or hosted OpenClaw URL", text: self.$setupCode)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
 
@@ -144,7 +147,7 @@ private struct ManualEntryStep: View {
             }
 
             Section {
-                TextField("Host", text: self.$manualHost)
+                TextField("Host or hosted gateway URL", text: self.$manualHost)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
 
@@ -152,6 +155,12 @@ private struct ManualEntryStep: View {
                     .keyboardType(.numberPad)
 
                 Toggle("Use TLS", isOn: self.$manualUseTLS)
+
+                Button {
+                    self.showHostedGatewayLogin = true
+                } label: {
+                    Label("Open Feishu Login", systemImage: "lock.shield")
+                }
 
                 TextField("Gateway token", text: self.$manualToken)
                     .textInputAutocapitalization(.never)
@@ -192,6 +201,30 @@ private struct ManualEntryStep: View {
             }
         }
         .navigationTitle("Manual entry")
+        .sheet(isPresented: self.$showHostedGatewayLogin) {
+            HostedGatewayLoginSheet(
+                initialURLString: self.hostedGatewayLoginSeedURL,
+                onUseCurrentURL: { urlString in
+                    self.manualHost = urlString
+                    self.showHostedGatewayLogin = false
+                    Task { await self.connectManual() }
+                })
+        }
+    }
+
+    private var hostedGatewayLoginSeedURL: String {
+        let manual = self.manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !manual.isEmpty {
+            return HostedGatewayURLResolver.suggestedLoginURL(from: manual)?.absoluteString ?? manual
+        }
+        return "https://www.feishu.cn"
+    }
+
+    private func resolvedHostedGatewayLink() -> GatewayConnectDeepLink? {
+        HostedGatewayURLResolver.resolve(
+            raw: self.manualHost,
+            tokenOverride: self.manualToken,
+            passwordOverride: self.manualPassword)
     }
 
     private func connectManual() async {
@@ -201,7 +234,9 @@ private struct ManualEntryStep: View {
             return
         }
 
-        if let port = self.manualPortValue(), !(1...65535).contains(port) {
+        if self.resolvedHostedGatewayLink() == nil,
+           let port = self.manualPortValue(), !(1...65535).contains(port)
+        {
             self.connectStatusText = "Failed: invalid port"
             return
         }
@@ -225,6 +260,16 @@ private struct ManualEntryStep: View {
 
         self.connectingGatewayID = "manual"
         defer { self.connectingGatewayID = nil }
+        if let hosted = self.resolvedHostedGatewayLink(),
+           let websocketURL = hosted.websocketURL
+        {
+            GatewaySettingsStore.saveManualGatewayURL(websocketURL.absoluteString)
+            await self.gatewayController.connectManualURL(
+                websocketURL,
+                stableID: "manual-url|\(websocketURL.absoluteString.lowercased())")
+            return
+        }
+        GatewaySettingsStore.saveManualGatewayURL(nil)
         await self.gatewayController.connectManual(
             host: host,
             port: self.manualPortValue() ?? 0,
@@ -232,6 +277,7 @@ private struct ManualEntryStep: View {
     }
 
     private func manualPortValue() -> Int? {
+        if self.resolvedHostedGatewayLink() != nil { return nil }
         let trimmed = self.manualPortText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return Int(trimmed.filter { $0.isNumber })
@@ -260,7 +306,7 @@ private struct ManualEntryStep: View {
     private func applySetupCode() {
         let raw = self.setupCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else {
-            self.setupStatusText = "Paste a setup code to continue."
+            self.setupStatusText = "Paste a setup code or hosted OpenClaw URL to continue."
             return
         }
 
@@ -299,6 +345,14 @@ private struct ManualEntryStep: View {
     }
 
     private func applyURL(_ url: URL) {
+        let lowerPath = url.path.lowercased()
+        if lowerPath == "/ws" || lowerPath.contains("/af/openclaw/") {
+            self.manualHost = url.absoluteString
+            self.manualPortText = ""
+            let scheme = (url.scheme ?? "").lowercased()
+            self.manualUseTLS = scheme == "wss" || scheme == "https"
+            return
+        }
         guard let host = url.host, !host.isEmpty else { return }
         self.manualHost = host
         if let port = url.port {
@@ -350,5 +404,109 @@ private struct ConnectionStatusBox: View {
         lines.append("server: \(appModel.gatewayServerName ?? "—")")
         lines.append("address: \(appModel.gatewayRemoteAddress ?? "—")")
         return lines
+    }
+}
+
+struct HostedGatewayLoginSheet: View {
+    let initialURLString: String
+    let onUseCurrentURL: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var currentURLString: String = ""
+    @State private var statusText: String = "Open Feishu login, then navigate to the hosted OpenClaw overview page."
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                HostedGatewayLoginWebView(
+                    initialURLString: self.initialURLString,
+                    onNavigation: { urlString in
+                        self.currentURLString = urlString
+                        let lower = urlString.lowercased()
+                        if lower.contains("/af/openclaw/overview") || lower.contains("/af/openclaw/chat") {
+                            self.statusText = "Hosted OpenClaw page detected. Tap Use Current Page to connect natively."
+                        } else if lower.contains("feishu.cn") || lower.contains("miaoda") {
+                            self.statusText = "Feishu login/session page active. Finish login, then open the OpenClaw page."
+                        } else if !urlString.isEmpty {
+                            self.statusText = urlString
+                        }
+                    })
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                Text(self.statusText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    let urlString = self.currentURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !urlString.isEmpty else { return }
+                    self.onUseCurrentURL(urlString)
+                } label: {
+                    Label("Use Current Page", systemImage: "link")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(self.currentURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding()
+            .navigationTitle("Feishu Login")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close") { self.dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct HostedGatewayLoginWebView: UIViewRepresentable {
+    let initialURLString: String
+    let onNavigation: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onNavigation: self.onNavigation)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        if let url = URL(string: self.initialURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
+           !self.initialURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            webView.load(URLRequest(url: url))
+        }
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context _: Context) {
+        if webView.url == nil,
+           let url = URL(string: self.initialURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
+           !self.initialURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let onNavigation: (String) -> Void
+
+        init(onNavigation: @escaping (String) -> Void) {
+            self.onNavigation = onNavigation
+        }
+
+        func webView(_ webView: WKWebView, didFinish _: WKNavigation?) {
+            self.onNavigation(webView.url?.absoluteString ?? "")
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void)
+        {
+            self.onNavigation(navigationAction.request.url?.absoluteString ?? webView.url?.absoluteString ?? "")
+            decisionHandler(.allow)
+        }
     }
 }

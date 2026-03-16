@@ -112,7 +112,8 @@ import Testing
             port: 443,
             tls: true,
             token: "tok",
-            password: "pw"))
+            password: "pw",
+            urlString: "wss://gateway.example.com:443"))
     }
 
     @Test func parseGatewaySetupCodeRejectsInvalidInput() {
@@ -134,7 +135,8 @@ import Testing
             port: 443,
             tls: true,
             token: "tok",
-            password: nil))
+            password: nil,
+            urlString: "wss://gateway.example.com"))
     }
 
     @Test func parseGatewaySetupCodeRejectsInsecureNonLoopbackWs() {
@@ -176,6 +178,34 @@ import Testing
             port: 18789,
             tls: false,
             token: "tok",
-            password: nil))
+            password: nil,
+            urlString: "ws://127.0.0.1:18789"))
+    }
+
+    @Test func parseHostedGatewayOverviewURLBuildsDirectWSURL() {
+        let link = GatewayConnectDeepLink.fromHostedGatewayURL(
+            "https://gcnxj886r06f-app_4jqhmcy1aypwy-1859632864877715.aiforce.run/af/openclaw/overview?token=abc")
+
+        #expect(link == .init(
+            host: "gcnxj886r06f-app_4jqhmcy1aypwy-1859632864877715.aiforce.run",
+            port: 443,
+            tls: true,
+            token: "abc",
+            password: nil,
+            urlString: "wss://gcnxj886r06f-app_4jqhmcy1aypwy-1859632864877715.aiforce.run/ws?token=abc"))
+    }
+
+    @Test func parseHostedGatewayOverviewURLAcceptsTokenOverride() {
+        let link = GatewayConnectDeepLink.fromHostedGatewayURL(
+            "https://example.aiforce.run/af/openclaw/chat?session=agent:main:main",
+            tokenOverride: "override-token")
+
+        #expect(link == .init(
+            host: "example.aiforce.run",
+            port: 443,
+            tls: true,
+            token: "override-token",
+            password: nil,
+            urlString: "wss://example.aiforce.run/ws?token=override-token"))
     }
 }

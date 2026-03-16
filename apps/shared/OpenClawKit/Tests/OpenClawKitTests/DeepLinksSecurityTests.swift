@@ -56,6 +56,7 @@ import Testing
                 port: 18789,
                 tls: false,
                 token: "tok",
-                password: nil))
+                password: nil,
+                urlString: "ws://127.0.0.1:18789"))
     }
 }
